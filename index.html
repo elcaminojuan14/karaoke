@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mi Karaoke Spotify</title>
+<style>
+*{box-sizing:border-box;font-family:system-ui,sans-serif}
+body{margin:0;background:#111;color:#fff;padding:14px;max-width:800px;margin:auto}
+h1{font-size:20px}p{color:#aaa;font-size:14px}
+select{width:100%;background:#1e1e1e;color:#fff;border:1px solid #333;border-radius:12px;padding:13px;margin:6px 0}
+button{background:#1db954;color:#000;border:0;border-radius:12px;padding:16px;font-weight:800;width:100%;margin:6px 0;font-size:17px}
+button.sec{background:#2a2a2a;color:#fff}
+.linea{padding:11px;border-radius:12px;opacity:.4;text-align:center}
+.linea.activa{background:#ffcc00;color:#000;opacity:1;font-size:21px;font-weight:800}
+.trad{color:#7dd3fc;font-size:15px}.activa .trad{color:#333}
+#cancion{font-size:18px;font-weight:800;color:#fff}
+</style>
+</head>
+<body>
+<h1>🎤 Mi Karaoke</h1>
+<p id="estado">Tocá conectar, después dale play en Spotify. La letra aparece sola.</p>
+<button id="conectar" onclick="login()">Conectar mi Spotify</button>
+<select id="idioma">
+<option value="pt">Canciones en portugués → español</option>
+<option value="en">Canciones en inglés → español</option>
+<option value="it">Canciones en italiano → español</option>
+<option value="fr">Canciones en francés → español</option>
+</select>
+<p id="cancion"></p>
+<div id="karaoke"></div>
+<button class="sec" onclick="ajuste-=0.5">Letra adelantada: atrasar 0.5s</button>
+<button class="sec" onclick="ajuste+=0.5">Letra atrasada: adelantar 0.5s</button>
+<script>
+const CLIENT_ID='44e964e109e943a4ab8d02733c899337';
+const REDIRECT=location.origin+location.pathname;
+const $=id=>document.getElementById(id);
+let token=localStorage.getItem('sp_token'),refresh=localStorage.getItem('sp_refresh');
+let trackId='',lineas=[],tiempos=[],trads=[],actual=-1,ajuste=0,baseSeg=0,baseHora=0;
+function aleatorio(n){let a=new Uint8Array(n);crypto.getRandomValues(a);return [...a].map(x=>'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[x%62]).join('');}
+async function sha(txt){let h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(txt));return btoa(String.fromCharCode(...new Uint8Array(h))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
+async function login(){let v=aleatorio(64);localStorage.setItem('sp_verifier',v);
+let p=new URLSearchParams({client_id:CLIENT_ID,response_type:'code',redirect_uri:REDIRECT,scope:'user-read-currently-playing user-read-playback-state',code_challenge_method:'S256',code_challenge:await sha(v)});
+location.href='https://accounts.spotify.com/authorize?'+p;}
+async function pedirToken(body){let r=await fetch('https://accounts.spotify.com/api/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(body)});let j=await r.json();
+if(j.access_token){token=j.access_token;localStorage.setItem('sp_token',token);if(j.refresh_token){refresh=j.refresh_token;localStorage.setItem('sp_refresh',refresh);}$('conectar').style.display='none';vigilar();}
+else $('estado').textContent='Error al conectar: '+(j.error_description||j.error||'');}
+async function iniciar(){let code=new URLSearchParams(location.search).get('code');
+if(code){history.replaceState({},'',REDIRECT);await pedirToken({client_id:CLIENT_ID,grant_type:'authorization_code',code,redirect_uri:REDIRECT,code_verifier:localStorage.getItem('sp_verifier')});}
+else if(token){$('conectar').style.display='none';vigilar();}}
+async function vigilar(){try{let r=await fetch('https://api.spotify.com/v1/me/player/currently-playing',{headers:{Authorization:'Bearer '+token}});
+if(r.status===401&&refresh){await pedirToken({client_id:CLIENT_ID,grant_type:'refresh_token',refresh_token:refresh});}
+else if(r.status===204){$('estado').textContent='Conectado ✅ Dale play a una canción en Spotify';}
+else if(r.ok){let j=await r.json();if(j.item){baseSeg=j.progress_ms/1000;baseHora=Date.now();$('estado').textContent=j.is_playing?'▶ Sonando en Spotify':'⏸ Pausado en Spotify';if(j.item.id!==trackId){trackId=j.item.id;buscarLetra(j.item);}}}}
+catch(e){$('estado').textContent='Sin conexión...';}setTimeout(vigilar,1000);}
+async function buscarLetra(item){let artista=item.artists[0].name,nombre=item.name;
+$('cancion').textContent=artista+' - '+nombre;$('karaoke').innerHTML='<p>Buscando letra...</p>';lineas=[];tiempos=[];trads=[];actual=-1;
+let guardada=JSON.parse(localStorage.getItem('letra_'+trackId)||'null');
+if(guardada){lineas=guardada.lineas;tiempos=guardada.tiempos;trads=guardada.trads;dibujar();return;}
+let q=encodeURIComponent(artista+' '+nombre);let datos=await (await fetch('https://lrclib.net/api/search?q='+q)).json();let c=datos.find(x=>x.syncedLyrics);
+if(!c){$('karaoke').innerHTML='<p>No encontré letra sincronizada.</p>';return;}
+c.syncedLyrics.split('\n').forEach(l=>{let m=l.match(/\[(\d+):(\d+\.\d+)\](.*)/);if(m&&m[3].trim()){tiempos.push(+m[1]*60+ +m[2]);lineas.push(m[3].trim());}});
+dibujar();
+for(let l of lineas){try{let r=await fetch('https://api.mymemory.translated.net/get?q='+encodeURIComponent(l)+'&langpair='+$('idioma').value+'|es');trads.push((await r.json()).responseData.translatedText||'');}catch(e){trads.push('');}}
+localStorage.setItem('letra_'+trackId,JSON.stringify({lineas,tiempos,trads}));dibujar();}
+setInterval(()=>{if(!lineas.length)return;let t=baseSeg+(Date.now()-baseHora)/1000+ajuste,n=-1;tiempos.forEach((tt,i)=>{if(t>=tt)n=i;});if(n!==actual){actual=n;dibujar();}},200);
+function dibujar(){$('karaoke').innerHTML=lineas.map((l,i)=>`<div class="linea ${i===actual?'activa':''}" id="l${i}">${l}${trads[i]?`<div class="trad">${trads[i]}</div>`:''}</div>`).join('');let el=$('l'+actual);if(el)el.scrollIntoView({behavior:'smooth',block:'center'});}
+iniciar();
+</script>
+</body>
+</html>
